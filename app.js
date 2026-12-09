@@ -88,7 +88,7 @@
   }
   async function pushRemote(final) {
     try {
-      const r = await fetch(C.ENDPOINT, { method: "POST", body: JSON.stringify({ action: "save", token: C.ACCESS_CODE, final, state, rows: flatten() }) });
+      const r = await fetch(C.ENDPOINT, { method: "POST", body: JSON.stringify({ action: "save", token: C.API_TOKEN, final, state, rows: flatten() }) });
       const j = await r.json();
       setSave(j.ok ? "saved" : "error");
       return !!j.ok;
@@ -97,7 +97,7 @@
   async function pullRemote() {
     if (!C.ENDPOINT) return;
     try {
-      const r = await fetch(C.ENDPOINT + "?token=" + encodeURIComponent(C.ACCESS_CODE));
+      const r = await fetch(C.ENDPOINT + "?token=" + encodeURIComponent(C.API_TOKEN));
       const j = await r.json();
       if (j.ok && j.state && (j.state.updatedAt || 0) > (state.updatedAt || 0)) {
         state = Object.assign(state, j.state);
@@ -117,13 +117,8 @@
   }
 
   /* ---------- Access ---------- */
-  function token() {
-    const u = new URLSearchParams(location.search);
-    const k = u.get("k") || u.get("code");
-    if (k) { localStorage.setItem(LS_TOKEN, k); return k; }
-    return localStorage.getItem(LS_TOKEN) || "";
-  }
-  const authed = () => !C.ACCESS_CODE || token() === C.ACCESS_CODE;
+  const norm = (v) => String(v || "").trim().toUpperCase();
+  const authed = () => !C.ACCESS_CODE || norm(localStorage.getItem(LS_TOKEN)) === norm(C.ACCESS_CODE);
 
   /* ---------- Theme ---------- */
   function applyTheme() {
@@ -175,34 +170,76 @@
   }
 
   /* ---------- Gate ---------- */
+  const LOCK_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="3"/><path d="M8 10.5V8a4 4 0 0 1 7.6-1.8"/></svg>';
   function renderGate() {
     view = "gate";
+    const n = norm(C.ACCESS_CODE).length;
     app.innerHTML = `
       <div class="gate">
-        <div class="gate-card glass in-first">
-          <div class="lock">${I.lock}</div>
-          <h1 class="display" data-split="20">Accès privé</h1>
-          <p class="rise" style="--d:300ms">Ce questionnaire est réservé aux porteurs du projet. Saisissez le code d’accès qui vous a été transmis.</p>
-          <form class="gate-form rise" style="--d:450ms" id="gateForm">
-            <input class="field" id="code" placeholder="Code d’accès" autocomplete="off" autofocus>
+        <div class="gate-card glass in-first" id="gateCard">
+          <div class="lock" id="lock">${I.lock}</div>
+          <span class="eyebrow rise" style="--d:150ms">Questionnaire de cadrage</span>
+          <h1 class="display" data-split="22" style="--d:200ms">Accès privé</h1>
+          <p class="rise" style="--d:550ms">Saisissez le code à ${n} caractères qui vous a été transmis.</p>
+          <form class="gate-form rise" style="--d:700ms" id="gateForm" autocomplete="off">
+            <div class="otp" id="otp">${Array.from({ length: n }, (_, i) => `<input class="otp-box" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="Caractère ${i + 1}" style="--k:${i}">`).join("")}</div>
             <p class="gate-err" id="gateErr"></p>
-            <button class="btn-primary" type="submit">Entrer <span class="arrow">${I.arrow}</span></button>
+            <button class="btn-primary" type="submit">Déverrouiller <span class="arrow">${I.arrow}</span></button>
           </form>
         </div>
       </div>`;
     splitAll(app);
-    $("#gateForm").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const v = $("#code").value.trim();
-      if (v === C.ACCESS_CODE) {
-        localStorage.setItem(LS_TOKEN, v);
-        renderWelcome();
-      } else {
-        $("#gateErr").textContent = "Code incorrect. Vérifiez le lien reçu.";
-        const card = $(".gate-card");
-        card.classList.remove("shake"); void card.offsetWidth; card.classList.add("shake");
-      }
+    const boxes = $$(".otp-box");
+    const code = () => boxes.map((b) => b.value).join("");
+    setTimeout(() => boxes[0].focus(), 800);
+    let checkTimer;
+    const fill = (start, text) => {
+      [...norm(text).replace(/[^A-Z0-9]/g, "")].forEach((c, j) => { if (boxes[start + j]) boxes[start + j].value = c; });
+      const nextEmpty = boxes.find((b) => !b.value);
+      (nextEmpty || boxes[n - 1]).focus();
+      clearTimeout(checkTimer); if (code().length === n) checkTimer = setTimeout(check, 180);
+    };
+    boxes.forEach((b, i) => {
+      b.addEventListener("input", () => {
+        const v = b.value;
+        b.value = "";
+        if (v) fill(i, v);
+        $("#gateErr").textContent = "";
+        boxes.forEach((x) => x.classList.remove("bad"));
+      });
+      b.addEventListener("keydown", (e) => {
+        if (e.key === "Backspace" && !b.value && i > 0) { boxes[i - 1].value = ""; boxes[i - 1].focus(); e.preventDefault(); }
+        if (e.key === "ArrowLeft" && i > 0) boxes[i - 1].focus();
+        if (e.key === "ArrowRight" && i < n - 1) boxes[i + 1].focus();
+      });
+      b.addEventListener("paste", (e) => { e.preventDefault(); fill(i, (e.clipboardData || window.clipboardData).getData("text")); });
+      b.addEventListener("focus", () => b.select());
     });
+    let checking = false;
+    function check() {
+      if (checking) return;
+      if (code().length < n) {
+        $("#gateErr").textContent = "Le code contient " + n + " caractères.";
+        return;
+      }
+      if (norm(code()) === norm(C.ACCESS_CODE)) {
+        checking = true;
+        localStorage.setItem(LS_TOKEN, norm(C.ACCESS_CODE));
+        boxes.forEach((x) => { x.classList.add("ok"); x.blur(); });
+        const lock = $("#lock");
+        lock.classList.add("open");
+        lock.innerHTML = LOCK_OPEN;
+        setTimeout(() => $("#gateCard").classList.add("leave"), 900);
+        setTimeout(() => { renderWelcome(); pullRemote(); }, 1550);
+      } else {
+        $("#gateErr").textContent = "Code incorrect. Vérifiez le code reçu.";
+        boxes.forEach((x) => x.classList.add("bad"));
+        const card = $("#otp");
+        card.classList.remove("shake"); void card.offsetWidth; card.classList.add("shake");
+        setTimeout(() => { boxes.forEach((x) => { x.value = ""; }); boxes[0].focus(); }, 650);
+      }
+    }
+    $("#gateForm").addEventListener("submit", (e) => { e.preventDefault(); check(); });
   }
 
   /* ---------- Welcome ---------- */
@@ -738,7 +775,7 @@
       reader.onload = async () => {
         try {
           const data = String(reader.result).split(",")[1];
-          const r = await fetch(C.ENDPOINT, { method: "POST", body: JSON.stringify({ action: "upload", token: C.ACCESS_CODE, qid: q.id, name: file.name, type: file.type || "application/octet-stream", data }) });
+          const r = await fetch(C.ENDPOINT, { method: "POST", body: JSON.stringify({ action: "upload", token: C.API_TOKEN, qid: q.id, name: file.name, type: file.type || "application/octet-stream", data }) });
           const j = await r.json();
           if (j.ok) item.url = j.url; else item.error = true;
         } catch (e) { item.error = true; }
